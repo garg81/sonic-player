@@ -85,6 +85,7 @@ jobs:
               @android.webkit.JavascriptInterface <methods>;
           }
           -keep class androidx.webkit.** { *; }
+          -keep class com.ajayrenugarg.sonicplayer.MediaKeepAliveService { *; }
           EOF
 
           cat > app/build.gradle << 'EOF'
@@ -96,8 +97,8 @@ jobs:
                   applicationId "com.ajayrenugarg.sonicplayer"
                   minSdk 24
                   targetSdk 35
-                  versionCode 4
-                  versionName "1.3.0"
+                  versionCode 5
+                  versionName "1.3.1"
               }
               signingConfigs {
                   release {
@@ -163,6 +164,10 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
               <application
                   android:allowBackup="true"
                   android:hardwareAccelerated="true"
@@ -183,8 +188,118 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <service
+                      android:name=".MediaKeepAliveService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaPlayback" />
               </application>
           </manifest>
+          EOF
+
+          cat > app/src/main/java/com/ajayrenugarg/sonicplayer/MediaKeepAliveService.java << 'EOF'
+          package com.ajayrenugarg.sonicplayer;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.os.Build;
+          import android.os.IBinder;
+          import android.os.PowerManager;
+
+          public class MediaKeepAliveService extends Service {
+              private static final String CHANNEL_ID = "sonic_player_playback";
+              private static final int NOTIF_ID = 4101;
+              private PowerManager.WakeLock wakeLock;
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  createChannel();
+                  try {
+                      PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                      if (pm != null) {
+                          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SonicPlayer::AudioWakeLock");
+                          wakeLock.setReferenceCounted(false);
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  try {
+                      if (wakeLock != null && !wakeLock.isHeld()) {
+                          wakeLock.acquire(4 * 60 * 60 * 1000L);
+                      }
+                  } catch (Exception ignored) {}
+
+                  Notification notif = buildNotification();
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                      } else {
+                          startForeground(NOTIF_ID, notif);
+                      }
+                  } catch (Exception ignored) {}
+                  return START_STICKY;
+              }
+
+              private void createChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                      if (nm == null) return;
+                      NotificationChannel ch = new NotificationChannel(
+                          CHANNEL_ID,
+                          "Sonic Player Playback",
+                          NotificationManager.IMPORTANCE_LOW
+                      );
+                      ch.setDescription("Keeps audio playback active in the background");
+                      ch.setShowBadge(false);
+                      nm.createNotificationChannel(ch);
+                  }
+              }
+
+              private Notification buildNotification() {
+                  Intent openIntent = new Intent(this, MainActivity.class);
+                  openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                  }
+                  PendingIntent pi = PendingIntent.getActivity(this, 0, openIntent, piFlags);
+
+                  Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                      ? new Notification.Builder(this, CHANNEL_ID)
+                      : new Notification.Builder(this);
+
+                  return b.setContentTitle("Sonic Player")
+                      .setContentText("Background audio active — tap to open")
+                      .setSmallIcon(R.mipmap.ic_launcher)
+                      .setContentIntent(pi)
+                      .setOngoing(true)
+                      .setOnlyAlertOnce(true)
+                      .build();
+              }
+
+              @Override
+              public void onDestroy() {
+                  try {
+                      if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+                  } catch (Exception ignored) {}
+                  try {
+                      stopForeground(true);
+                  } catch (Exception ignored) {}
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
           EOF
 
           cat > app/src/main/java/com/ajayrenugarg/sonicplayer/MainActivity.java << 'EOF'
@@ -195,6 +310,7 @@ jobs:
           import android.app.Activity;
           import android.content.ClipData;
           import android.content.ContentUris;
+          import android.content.Context;
           import android.content.Intent;
           import android.content.pm.PackageManager;
           import android.database.Cursor;
@@ -204,6 +320,7 @@ jobs:
           import android.os.Build;
           import android.os.Bundle;
           import android.provider.MediaStore;
+          import android.view.View;
           import android.view.Window;
           import android.view.WindowInsets;
           import android.view.WindowManager;
@@ -227,8 +344,20 @@ jobs:
               private static final int REQ_FILE = 1001;
               private static final int REQ_PERM = 1002;
               private static final int REQ_PERM_FETCH = 1003;
-              private WebView webView;
+              private BackgroundWebView webView;
               private ValueCallback<Uri[]> fileCb;
+
+              private static class BackgroundWebView extends WebView {
+                  public BackgroundWebView(Context context) {
+                      super(context);
+                  }
+
+                  @Override
+                  protected void onWindowVisibilityChanged(int visibility) {
+                      // Keep WebView & YouTube iframe compositor active when minimized
+                      super.onWindowVisibilityChanged(View.VISIBLE);
+                  }
+              }
 
               @SuppressLint("SetJavaScriptEnabled")
               @Override
@@ -239,9 +368,10 @@ jobs:
                   w.setStatusBarColor(Color.parseColor("#0b132b"));
                   w.setNavigationBarColor(Color.parseColor("#0b132b"));
 
-                  if (!hasAudioPerm()) requestAudioPerm(REQ_PERM);
+                  requestInitialPerms();
+                  startKeepAliveService();
 
-                  webView = new WebView(this);
+                  webView = new BackgroundWebView(this);
                   webView.setBackgroundColor(Color.parseColor("#0b132b"));
 
                   final FrameLayout root = new FrameLayout(this);
@@ -309,6 +439,12 @@ jobs:
                           super.onPageFinished(view, url);
                           String js = "(function(){" +
                               "if(window.__spHooked) return; window.__spHooked=true;" +
+                              "try{" +
+                              "  Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});" +
+                              "  Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});" +
+                              "  window.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);" +
+                              "  document.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);" +
+                              "}catch(e){}" +
                               "var btn=document.getElementById('btn-fetch-folder');" +
                               "if(btn){btn.addEventListener('click',function(e){" +
                               "  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();" +
@@ -372,6 +508,42 @@ jobs:
 
                   if (savedInstanceState != null) webView.restoreState(savedInstanceState);
                   else webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+              }
+
+              private void startKeepAliveService() {
+                  try {
+                      Intent svc = new Intent(this, MediaKeepAliveService.class);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          startForegroundService(svc);
+                      } else {
+                          startService(svc);
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void stopKeepAliveService() {
+                  try {
+                      stopService(new Intent(this, MediaKeepAliveService.class));
+                  } catch (Exception ignored) {}
+              }
+
+              private void requestInitialPerms() {
+                  List<String> needed = new ArrayList<>();
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.READ_MEDIA_AUDIO);
+                      }
+                      if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.POST_NOTIFICATIONS);
+                      }
+                  } else if (Build.VERSION.SDK_INT >= 23) {
+                      if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+                      }
+                  }
+                  if (!needed.isEmpty()) {
+                      requestPermissions(needed.toArray(new String[0]), REQ_PERM);
+                  }
               }
 
               private boolean hasAudioPerm() {
@@ -485,8 +657,33 @@ jobs:
                   } else super.onBackPressed();
               }
 
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (webView != null) {
+                      webView.resumeTimers();
+                  }
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (webView != null) {
+                      webView.onResume();
+                      webView.resumeTimers();
+                  }
+                  startKeepAliveService();
+              }
+
               @Override protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); if (webView != null) webView.saveState(o); }
-              @Override protected void onDestroy() { if (webView != null) { webView.destroy(); webView = null; } super.onDestroy(); }
+              @Override
+              protected void onDestroy() {
+                  if (isFinishing()) {
+                      stopKeepAliveService();
+                  }
+                  if (webView != null) { webView.destroy(); webView = null; }
+                  super.onDestroy();
+              }
           }
           EOF
 
