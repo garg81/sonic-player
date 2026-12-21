@@ -33,6 +33,7 @@ jobs:
         run: |
           mkdir -p app/src/main/assets
           mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/values-v31
           mkdir -p app/src/main/java/com/ajayrenugarg/sonicplayer
 
           cp index.html app/src/main/assets/index.html
@@ -95,8 +96,8 @@ jobs:
                   applicationId "com.ajayrenugarg.sonicplayer"
                   minSdk 24
                   targetSdk 35
-                  versionCode 2
-                  versionName "1.1.0"
+                  versionCode 3
+                  versionName "1.2.0"
               }
               signingConfigs {
                   release {
@@ -133,9 +134,25 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
-                  <item name="android:windowBackground">#0b132b</item>
+                  <item name="android:windowBackground">#000000</item>
                   <item name="android:statusBarColor">#0b132b</item>
                   <item name="android:navigationBarColor">#0b132b</item>
+                  <item name="android:fitsSystemWindows">true</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values-v31/styles.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#000000</item>
+                  <item name="android:statusBarColor">#0b132b</item>
+                  <item name="android:navigationBarColor">#0b132b</item>
+                  <item name="android:windowSplashScreenBackground">#000000</item>
+                  <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_round</item>
+                  <item name="android:windowSplashScreenIconBackgroundColor">#000000</item>
+                  <item name="android:fitsSystemWindows">true</item>
               </style>
           </resources>
           EOF
@@ -181,11 +198,13 @@ jobs:
           import android.content.pm.PackageManager;
           import android.database.Cursor;
           import android.graphics.Color;
+          import android.graphics.Insets;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.provider.MediaStore;
           import android.view.Window;
+          import android.view.WindowInsets;
           import android.view.WindowManager;
           import android.webkit.JavascriptInterface;
           import android.webkit.ValueCallback;
@@ -223,10 +242,30 @@ jobs:
 
                   webView = new WebView(this);
                   webView.setBackgroundColor(Color.parseColor("#0b132b"));
-                  FrameLayout root = new FrameLayout(this);
+
+                  final FrameLayout root = new FrameLayout(this);
                   root.setBackgroundColor(Color.parseColor("#0b132b"));
+                  root.setOnApplyWindowInsetsListener((v, windowInsets) -> {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                          Insets bars = windowInsets.getInsets(
+                                  WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                          );
+                          v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                          return WindowInsets.CONSUMED;
+                      } else {
+                          v.setPadding(
+                                  windowInsets.getSystemWindowInsetLeft(),
+                                  windowInsets.getSystemWindowInsetTop(),
+                                  windowInsets.getSystemWindowInsetRight(),
+                                  windowInsets.getSystemWindowInsetBottom()
+                          );
+                          return windowInsets.consumeSystemWindowInsets();
+                      }
+                  });
+
                   root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
                   setContentView(root);
+                  root.requestApplyInsets();
 
                   final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
                           .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
