@@ -1,0 +1,325 @@
+name: Build Sonic Player APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare Android project & icons
+        run: |
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/java/com/ajayrenugarg/sonicplayer
+
+          cp index.html app/src/main/assets/index.html
+
+          python3 - << 'PY'
+          import os
+          from PIL import Image, ImageDraw
+          src = 'icon-512.png' if os.path.exists('icon-512.png') else 'icon-192.png'
+          img = Image.open(src).convert('RGBA')
+          for folder, size in [('mipmap-mdpi',48),('mipmap-hdpi',72),('mipmap-xhdpi',96),('mipmap-xxhdpi',144),('mipmap-xxxhdpi',192)]:
+              d = f'app/src/main/res/{folder}'
+              os.makedirs(d, exist_ok=True)
+              sq = img.resize((size, size), Image.Resampling.LANCZOS)
+              sq.save(f'{d}/ic_launcher.png', 'PNG')
+              mask = Image.new('L', (size*4, size*4), 0)
+              ImageDraw.Draw(mask).ellipse((0,0,size*4-1,size*4-1), fill=255)
+              mask = mask.resize((size, size), Image.Resampling.LANCZOS)
+              rnd = Image.new('RGBA', (size, size), (0,0,0,0))
+              rnd.paste(sq, (0,0), mask)
+              rnd.save(f'{d}/ic_launcher_round.png', 'PNG')
+          PY
+
+          cat > settings.gradle << 'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "SonicPlayer"
+          include ':app'
+          EOF
+
+          cat > build.gradle << 'EOF'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          EOF
+
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/proguard-rules.pro << 'EOF'
+          -keepattributes *Annotation*
+          -keep class androidx.webkit.** { *; }
+          EOF
+
+          cat > app/build.gradle << 'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.ajayrenugarg.sonicplayer'
+              compileSdk 35
+              defaultConfig {
+                  applicationId "com.ajayrenugarg.sonicplayer"
+                  minSdk 24
+                  targetSdk 35
+                  versionCode 1
+                  versionName "1.0.0"
+              }
+              signingConfigs {
+                  release {
+                      storeFile file("${rootDir}/release.keystore")
+                      storePassword System.getenv("KEYSTORE_PASSWORD") ?: "sonicplayer123"
+                      keyAlias System.getenv("KEY_ALIAS") ?: "sonicplayer"
+                      keyPassword System.getenv("KEY_PASSWORD") ?: "sonicplayer123"
+                  }
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled true
+                      shrinkResources true
+                      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+                      signingConfig signingConfigs.release
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.12.1'
+          }
+          EOF
+
+          cat > app/src/main/res/values/strings.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><string name="app_name">Sonic Player</string></resources>
+          EOF
+
+          cat > app/src/main/res/values/styles.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#0b132b</item>
+                  <item name="android:statusBarColor">#0b132b</item>
+                  <item name="android:navigationBarColor">#0b132b</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <application
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:supportsRtl="true"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode|smallestScreenSize|screenLayout"
+                      android:exported="true"
+                      android:launchMode="singleTop"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/ajayrenugarg/sonicplayer/MainActivity.java << 'EOF'
+          package com.ajayrenugarg.sonicplayer;
+
+          import android.Manifest;
+          import android.annotation.SuppressLint;
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.FrameLayout;
+          import androidx.webkit.WebViewAssetLoader;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends Activity {
+              private static final int REQ_FILE = 1001;
+              private static final int REQ_PERM = 1002;
+              private WebView webView;
+              private ValueCallback<Uri[]> fileCb;
+
+              @SuppressLint("SetJavaScriptEnabled")
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  Window w = getWindow();
+                  w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                  w.setStatusBarColor(Color.parseColor("#0b132b"));
+                  w.setNavigationBarColor(Color.parseColor("#0b132b"));
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                          requestPermissions(new String[]{Manifest.permission.READ_MEDIA_AUDIO}, REQ_PERM);
+                  } else if (Build.VERSION.SDK_INT >= 23) {
+                      if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                          requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_PERM);
+                  }
+
+                  webView = new WebView(this);
+                  webView.setBackgroundColor(Color.parseColor("#0b132b"));
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.parseColor("#0b132b"));
+                  root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
+                  setContentView(root);
+
+                  final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+                          .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+
+                  WebSettings s = webView.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setDatabaseEnabled(true);
+                  s.setAllowFileAccess(true);
+                  s.setAllowContentAccess(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          return loader.shouldInterceptRequest(r.getUrl());
+                      }
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          return !"appassets.androidplatform.net".equalsIgnoreCase(r.getUrl().getHost());
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (fileCb != null) { fileCb.onReceiveValue(null); fileCb = null; }
+                          fileCb = cb;
+                          Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                          i.addCategory(Intent.CATEGORY_OPENABLE);
+                          i.setType("audio/*");
+                          i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                          try { startActivityForResult(Intent.createChooser(i, "Select Audio Songs"), REQ_FILE); }
+                          catch (Exception e) { fileCb.onReceiveValue(null); fileCb = null; return false; }
+                          return true;
+                      }
+                  });
+
+                  if (savedInstanceState != null) webView.restoreState(savedInstanceState);
+                  else webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req == REQ_FILE) {
+                      if (fileCb == null) return;
+                      Uri[] out = null;
+                      if (res == Activity.RESULT_OK && data != null) {
+                          ClipData cd = data.getClipData();
+                          if (cd != null && cd.getItemCount() > 0) {
+                              List<Uri> list = new ArrayList<>();
+                              for (int k = 0; k < cd.getItemCount(); k++) if (cd.getItemAt(k).getUri() != null) list.add(cd.getItemAt(k).getUri());
+                              out = list.toArray(new Uri[0]);
+                          } else if (data.getData() != null) out = new Uri[]{data.getData()};
+                      }
+                      fileCb.onReceiveValue(out);
+                      fileCb = null;
+                      return;
+                  }
+                  super.onActivityResult(req, res, data);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null) {
+                      webView.evaluateJavascript(
+                          "(function(){var m=document.getElementById('modal-bg');if(m&&m.classList.contains('open')){m.click();return 'c';}var n=document.getElementById('now-playing');if(n&&n.classList.contains('open')){n.classList.remove('open');return 'c';}return 'e';})();",
+                          val -> { if (val == null || !val.contains("c")) moveTaskToBack(true); }
+                      );
+                  } else super.onBackPressed();
+              }
+
+              @Override protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); if (webView != null) webView.saveState(o); }
+              @Override protected void onDestroy() { if (webView != null) { webView.destroy(); webView = null; } super.onDestroy(); }
+          }
+          EOF
+
+      - name: Generate release keystore
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'sonicplayer123' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'sonicplayer' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'sonicplayer123' }}
+        run: |
+          keytool -genkeypair -v -keystore release.keystore -alias "$KEY_ALIAS" \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+            -dname "CN=Sonic Player, OU=App, O=Ajay Renu Garg, L=India, C=IN"
+
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'sonicplayer123' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'sonicplayer' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'sonicplayer123' }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk SonicPlayer-release.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SonicPlayer-APK
+          path: SonicPlayer-release.apk
