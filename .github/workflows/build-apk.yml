@@ -97,8 +97,8 @@ jobs:
                   applicationId "com.ajayrenugarg.sonicplayer"
                   minSdk 24
                   targetSdk 35
-                  versionCode 5
-                  versionName "1.3.1"
+                  versionCode 6
+                  versionName "1.3.2"
               }
               signingConfigs {
                   release {
@@ -206,14 +206,32 @@ jobs:
           import android.app.Service;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
+          import android.media.MediaMetadata;
+          import android.media.session.MediaSession;
+          import android.media.session.PlaybackState;
           import android.os.Build;
           import android.os.IBinder;
           import android.os.PowerManager;
 
           public class MediaKeepAliveService extends Service {
+              public static final String ACTION_START = "com.ajayrenugarg.sonicplayer.ACTION_START";
+              public static final String ACTION_UPDATE = "com.ajayrenugarg.sonicplayer.ACTION_UPDATE";
+              public static final String ACTION_PREV = "com.ajayrenugarg.sonicplayer.ACTION_PREV";
+              public static final String ACTION_TOGGLE = "com.ajayrenugarg.sonicplayer.ACTION_TOGGLE";
+              public static final String ACTION_NEXT = "com.ajayrenugarg.sonicplayer.ACTION_NEXT";
+              public static final String ACTION_CONTROL = "com.ajayrenugarg.sonicplayer.ACTION_CONTROL";
+              public static final String EXTRA_CMD = "cmd";
+              public static final String EXTRA_TITLE = "title";
+              public static final String EXTRA_ARTIST = "artist";
+              public static final String EXTRA_PLAYING = "playing";
+
               private static final String CHANNEL_ID = "sonic_player_playback";
               private static final int NOTIF_ID = 4101;
               private PowerManager.WakeLock wakeLock;
+              private MediaSession mediaSession;
+              private String curTitle = "Sonic Player";
+              private String curArtist = "Tap to open player";
+              private boolean curPlaying = false;
 
               @Override
               public void onCreate() {
@@ -226,16 +244,51 @@ jobs:
                           wakeLock.setReferenceCounted(false);
                       }
                   } catch (Exception ignored) {}
+
+                  try {
+                      mediaSession = new MediaSession(this, "SonicPlayerSession");
+                      mediaSession.setCallback(new MediaSession.Callback() {
+                          @Override public void onPlay() { dispatchControl("toggle"); }
+                          @Override public void onPause() { dispatchControl("toggle"); }
+                          @Override public void onSkipToNext() { dispatchControl("next"); }
+                          @Override public void onSkipToPrevious() { dispatchControl("prev"); }
+                      });
+                      mediaSession.setActive(true);
+                  } catch (Exception ignored) {}
+              }
+
+              private void dispatchControl(String cmd) {
+                  Intent i = new Intent(ACTION_CONTROL);
+                  i.setPackage(getPackageName());
+                  i.putExtra(EXTRA_CMD, cmd);
+                  sendBroadcast(i);
               }
 
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
+                  String action = (intent != null) ? intent.getAction() : ACTION_START;
+
+                  if (ACTION_PREV.equals(action)) {
+                      dispatchControl("prev");
+                  } else if (ACTION_TOGGLE.equals(action)) {
+                      dispatchControl("toggle");
+                  } else if (ACTION_NEXT.equals(action)) {
+                      dispatchControl("next");
+                  } else if (ACTION_UPDATE.equals(action) && intent != null) {
+                      String t = intent.getStringExtra(EXTRA_TITLE);
+                      String a = intent.getStringExtra(EXTRA_ARTIST);
+                      if (t != null && !t.trim().isEmpty()) curTitle = t.trim();
+                      curArtist = (a != null && !a.trim().isEmpty()) ? a.trim() : "Sonic Player";
+                      curPlaying = intent.getBooleanExtra(EXTRA_PLAYING, false);
+                  }
+
                   try {
                       if (wakeLock != null && !wakeLock.isHeld()) {
                           wakeLock.acquire(4 * 60 * 60 * 1000L);
                       }
                   } catch (Exception ignored) {}
 
+                  updateSession();
                   Notification notif = buildNotification();
                   try {
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -247,6 +300,29 @@ jobs:
                   return START_STICKY;
               }
 
+              private void updateSession() {
+                  if (mediaSession == null) return;
+                  try {
+                      MediaMetadata meta = new MediaMetadata.Builder()
+                          .putString(MediaMetadata.METADATA_KEY_TITLE, curTitle)
+                          .putString(MediaMetadata.METADATA_KEY_ARTIST, curArtist)
+                          .build();
+                      mediaSession.setMetadata(meta);
+
+                      long actions = PlaybackState.ACTION_PLAY
+                          | PlaybackState.ACTION_PAUSE
+                          | PlaybackState.ACTION_PLAY_PAUSE
+                          | PlaybackState.ACTION_SKIP_TO_NEXT
+                          | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
+                      int state = curPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+                      PlaybackState ps = new PlaybackState.Builder()
+                          .setActions(actions)
+                          .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, curPlaying ? 1.0f : 0.0f)
+                          .build();
+                      mediaSession.setPlaybackState(ps);
+                  } catch (Exception ignored) {}
+              }
+
               private void createChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -256,10 +332,21 @@ jobs:
                           "Sonic Player Playback",
                           NotificationManager.IMPORTANCE_LOW
                       );
-                      ch.setDescription("Keeps audio playback active in the background");
+                      ch.setDescription("Playback controls for Sonic Player");
                       ch.setShowBadge(false);
+                      ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                       nm.createNotificationChannel(ch);
                   }
+              }
+
+              private PendingIntent serviceAction(String action, int reqCode) {
+                  Intent i = new Intent(this, MediaKeepAliveService.class);
+                  i.setAction(action);
+                  int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                  }
+                  return PendingIntent.getService(this, reqCode, i, piFlags);
               }
 
               private Notification buildNotification() {
@@ -269,23 +356,52 @@ jobs:
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                       piFlags |= PendingIntent.FLAG_IMMUTABLE;
                   }
-                  PendingIntent pi = PendingIntent.getActivity(this, 0, openIntent, piFlags);
+                  PendingIntent openPi = PendingIntent.getActivity(this, 0, openIntent, piFlags);
 
                   Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                       ? new Notification.Builder(this, CHANNEL_ID)
                       : new Notification.Builder(this);
 
-                  return b.setContentTitle("Sonic Player")
-                      .setContentText("Background audio active — tap to open")
+                  int playPauseIcon = curPlaying
+                      ? android.R.drawable.ic_media_pause
+                      : android.R.drawable.ic_media_play;
+                  String playPauseLabel = curPlaying ? "Pause" : "Play";
+
+                  Notification.MediaStyle style = new Notification.MediaStyle()
+                      .setShowActionsInCompactView(0, 1, 2);
+                  if (mediaSession != null) {
+                      style.setMediaSession(mediaSession.getSessionToken());
+                  }
+
+                  return b.setContentTitle(curTitle)
+                      .setContentText(curArtist)
                       .setSmallIcon(R.mipmap.ic_launcher)
-                      .setContentIntent(pi)
-                      .setOngoing(true)
+                      .setContentIntent(openPi)
+                      .setVisibility(Notification.VISIBILITY_PUBLIC)
+                      .setOngoing(curPlaying)
                       .setOnlyAlertOnce(true)
+                      .addAction(new Notification.Action.Builder(
+                          android.R.drawable.ic_media_previous, "Previous",
+                          serviceAction(ACTION_PREV, 101)).build())
+                      .addAction(new Notification.Action.Builder(
+                          playPauseIcon, playPauseLabel,
+                          serviceAction(ACTION_TOGGLE, 102)).build())
+                      .addAction(new Notification.Action.Builder(
+                          android.R.drawable.ic_media_next, "Next",
+                          serviceAction(ACTION_NEXT, 103)).build())
+                      .setStyle(style)
                       .build();
               }
 
               @Override
               public void onDestroy() {
+                  try {
+                      if (mediaSession != null) {
+                          mediaSession.setActive(false);
+                          mediaSession.release();
+                          mediaSession = null;
+                      }
+                  } catch (Exception ignored) {}
                   try {
                       if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
                   } catch (Exception ignored) {}
@@ -308,10 +424,12 @@ jobs:
           import android.Manifest;
           import android.annotation.SuppressLint;
           import android.app.Activity;
+          import android.content.BroadcastReceiver;
           import android.content.ClipData;
           import android.content.ContentUris;
           import android.content.Context;
           import android.content.Intent;
+          import android.content.IntentFilter;
           import android.content.pm.PackageManager;
           import android.database.Cursor;
           import android.graphics.Color;
@@ -346,6 +464,7 @@ jobs:
               private static final int REQ_PERM_FETCH = 1003;
               private BackgroundWebView webView;
               private ValueCallback<Uri[]> fileCb;
+              private BroadcastReceiver controlReceiver;
 
               private static class BackgroundWebView extends WebView {
                   public BackgroundWebView(Context context) {
@@ -369,6 +488,7 @@ jobs:
                   w.setNavigationBarColor(Color.parseColor("#0b132b"));
 
                   requestInitialPerms();
+                  registerControlReceiver();
                   startKeepAliveService();
 
                   webView = new BackgroundWebView(this);
@@ -445,6 +565,26 @@ jobs:
                               "  window.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);" +
                               "  document.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);" +
                               "}catch(e){}" +
+                              "var __lastMeta='';" +
+                              "function __syncNotif(){" +
+                              "  if(!window.AndroidAudio||!window.AndroidAudio.updatePlaybackState) return;" +
+                              "  var t=(document.getElementById('mini-title')||{}).textContent||'Sonic Player';" +
+                              "  var a=(document.getElementById('mini-artist')||{}).textContent||'';" +
+                              "  var eq=document.getElementById('np-eq');" +
+                              "  var playing=eq?!eq.classList.contains('paused'):false;" +
+                              "  t=t.trim(); a=a.trim();" +
+                              "  var key=t+'|'+a+'|'+(playing?'1':'0');" +
+                              "  if(key!==__lastMeta){__lastMeta=key;try{window.AndroidAudio.updatePlaybackState(t,a,playing);}catch(e){}}" +
+                              "}" +
+                              "try{" +
+                              "  var mo=new MutationObserver(__syncNotif);" +
+                              "  ['mini-title','mini-artist','np-eq'].forEach(function(id){" +
+                              "    var el=document.getElementById(id);" +
+                              "    if(el) mo.observe(el,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['class']});" +
+                              "  });" +
+                              "}catch(e){}" +
+                              "setInterval(__syncNotif,1200);" +
+                              "setTimeout(__syncNotif,600);" +
                               "var btn=document.getElementById('btn-fetch-folder');" +
                               "if(btn){btn.addEventListener('click',function(e){" +
                               "  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();" +
@@ -510,9 +650,41 @@ jobs:
                   else webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
               }
 
+              private void registerControlReceiver() {
+                  controlReceiver = new BroadcastReceiver() {
+                      @Override
+                      public void onReceive(Context context, Intent intent) {
+                          if (webView == null || intent == null) return;
+                          String cmd = intent.getStringExtra(MediaKeepAliveService.EXTRA_CMD);
+                          if (cmd == null) return;
+                          String js = null;
+                          if ("prev".equals(cmd)) {
+                              js = "var b=document.getElementById('mini-prev');if(b)b.click();";
+                          } else if ("toggle".equals(cmd)) {
+                              js = "var b=document.getElementById('mini-play');if(b)b.click();";
+                          } else if ("next".equals(cmd)) {
+                              js = "var b=document.getElementById('mini-next');if(b)b.click();";
+                          }
+                          if (js != null) {
+                              final String script = js;
+                              runOnUiThread(() -> {
+                                  if (webView != null) webView.evaluateJavascript(script, null);
+                              });
+                          }
+                      }
+                  };
+                  IntentFilter filter = new IntentFilter(MediaKeepAliveService.ACTION_CONTROL);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      registerReceiver(controlReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                  } else {
+                      registerReceiver(controlReceiver, filter);
+                  }
+              }
+
               private void startKeepAliveService() {
                   try {
                       Intent svc = new Intent(this, MediaKeepAliveService.class);
+                      svc.setAction(MediaKeepAliveService.ACTION_START);
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                           startForegroundService(svc);
                       } else {
@@ -581,6 +753,22 @@ jobs:
                           }
                           scanAndSendSongs();
                       });
+                  }
+
+                  @JavascriptInterface
+                  public void updatePlaybackState(String title, String artist, boolean playing) {
+                      try {
+                          Intent svc = new Intent(MainActivity.this, MediaKeepAliveService.class);
+                          svc.setAction(MediaKeepAliveService.ACTION_UPDATE);
+                          svc.putExtra(MediaKeepAliveService.EXTRA_TITLE, title);
+                          svc.putExtra(MediaKeepAliveService.EXTRA_ARTIST, artist);
+                          svc.putExtra(MediaKeepAliveService.EXTRA_PLAYING, playing);
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                              startForegroundService(svc);
+                          } else {
+                              startService(svc);
+                          }
+                      } catch (Exception ignored) {}
                   }
               }
 
@@ -678,6 +866,10 @@ jobs:
               @Override protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); if (webView != null) webView.saveState(o); }
               @Override
               protected void onDestroy() {
+                  if (controlReceiver != null) {
+                      try { unregisterReceiver(controlReceiver); } catch (Exception ignored) {}
+                      controlReceiver = null;
+                  }
                   if (isFinishing()) {
                       stopKeepAliveService();
                   }
