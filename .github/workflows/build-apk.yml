@@ -37,6 +37,7 @@ jobs:
 
           cp index.html app/src/main/assets/index.html
 
+          python3 -m pip install -q --break-system-packages pillow
           python3 - << 'PY'
           import os
           from PIL import Image, ImageDraw
